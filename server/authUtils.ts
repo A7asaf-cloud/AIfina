@@ -1,12 +1,18 @@
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 
-const JWT_SECRET     = () => {
-  const s = process.env.JWT_SECRET;
-  if (!s || s === 'aifina-default-secret-key-change-in-production') console.warn('[AUTH] WARNING: JWT_SECRET not set — using insecure default. Set JWT_SECRET in .env');
-  return s || 'aifina-default-secret-key-change-in-production';
+// The old fallback was a fixed string in public source, so anyone could sign a valid token with it.
+const KNOWN_DEFAULTS = ['aifina-default-secret-key-change-in-production', 'aifina-refresh-secret-key-change-in-production'];
+const configured = (value?: string) => (value && !KNOWN_DEFAULTS.includes(value) ? value : undefined);
+// Without JWT_SECRET each process gets its own random secret: safe, but sign-ins end when the server restarts.
+const PROCESS_SECRET = crypto.randomBytes(32).toString('hex');
+let warned = false;
+const fallbackSecret = () => {
+  if (!warned) { warned = true; console.warn('[AUTH] JWT_SECRET is not set. Using a temporary secret; users are signed out on every restart.'); }
+  return PROCESS_SECRET;
 };
-const REFRESH_SECRET = () => process.env.JWT_REFRESH_SECRET  || process.env.JWT_SECRET || 'aifina-refresh-secret-key-change-in-production';
+const JWT_SECRET     = () => configured(process.env.JWT_SECRET) || fallbackSecret();
+const REFRESH_SECRET = () => configured(process.env.JWT_REFRESH_SECRET) || configured(process.env.JWT_SECRET) || fallbackSecret();
 const ACCESS_EXPIRE_SEC   = () => parseInt(process.env.ACCESS_TOKEN_EXPIRE_MINUTES || '15') * 60;
 const REFRESH_EXPIRE_DAYS = () => parseInt(process.env.REFRESH_TOKEN_EXPIRE_DAYS   || '30');
 
