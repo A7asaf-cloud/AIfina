@@ -18,7 +18,7 @@ import { decodeAccessToken } from './server/authUtils';
 import { searchFunds, getAllFunds, getFundById } from './server/fundsApi';
 import { initializeDatabase } from './server/database';
 import { deleteUserAccount, loadUserData, RevisionConflictError, saveUserData } from './server/userDataStore';
-import { findAuthUserById } from './server/authFileStore';
+import { DEMO_EMAIL, findAuthUserById } from './server/authFileStore';
 import { createFeezbackConsentLink, feezbackIsConfigured } from './server/feezback';
 
 dotenv.config();
@@ -209,7 +209,7 @@ async function startServer() {
     const secret = process.env.JWT_SECRET;
     if (!secret) return next();                              // auth disabled
     if (!req.path.startsWith('/api/')) return next();       // only guard /api/*
-    const pub = ['/api/health', '/api/forex', '/api/market-summary', '/api/stock-quote', '/api/categorize', '/api/funds'];
+    const pub = ['/api/health', '/api/forex', '/api/market-summary', '/api/stock-quote', '/api/funds'];
     if (pub.some(p => req.path.startsWith(p))) return next(); // public endpoints
     const auth = req.headers.authorization || '';
     if (!auth.startsWith('Bearer ')) return res.status(401).json({ detail: 'לא מאומת' });
@@ -230,6 +230,15 @@ async function startServer() {
   const requireAppAuth = (req: express.Request, res: express.Response, next: express.NextFunction) => {
     if ((req as any).userId) return next();
     return res.status(401).json({ detail: 'לא מאומת' });
+  };
+
+  // Routes that spend the server's Gemini key. The demo account is open to anyone, so it does not count as signed in here.
+  const requireAiAccess = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if ((req as any).userEmail === DEMO_EMAIL) {
+      const message = 'תכונות ה־AI אינן זמינות בחשבון ההדגמה. התחברו עם חשבון אישי.';
+      return res.status(403).json({ detail: message, error: message });
+    }
+    return requireAppAuth(req, res, next);
   };
 
   // Generates a Feezback consent link. The browser only receives the resulting
@@ -254,7 +263,7 @@ async function startServer() {
   });
 
   // ── Gemini-powered statement parser (CSV / Excel content as text) ──────────
-  app.post('/api/parse-statement', async (req, res) => {
+  app.post('/api/parse-statement', requireAiAccess, async (req, res) => {
     try {
       const apiKey = getGeminiApiKey(req);
       if (!apiKey) return res.status(400).json({ error: 'מפתח Gemini חסר' });
@@ -334,7 +343,7 @@ ${content.slice(0, 9000)}
   });
 
   // ── AI transaction categorization for CSV imports ──────────────────────────
-  app.post('/api/categorize', async (req, res) => {
+  app.post('/api/categorize', requireAiAccess, async (req, res) => {
     try {
       const apiKey = getGeminiApiKey(req);
       if (!apiKey) return res.status(400).json({ error: 'מפתח Gemini חסר' });
@@ -459,7 +468,7 @@ ${descriptions.map((d: string, i: number) => `${i + 1}. ${d}`).join('\n')}
   }
 
   // Test Gemini AI Key Endpoint
-  app.post('/api/test-ai', requireAppAuth, async (req, res) => {
+  app.post('/api/test-ai', requireAiAccess, async (req, res) => {
     try {
       const apiKey = getGeminiApiKey(req);
       if (!apiKey) {
@@ -495,7 +504,7 @@ ${descriptions.map((d: string, i: number) => `${i + 1}. ${d}`).join('\n')}
   });
 
   // Generic Gemini proxy — uses server GEMINI_API_KEY, no client key needed
-  app.post('/api/gemini/proxy', requireAppAuth, async (req, res) => {
+  app.post('/api/gemini/proxy', requireAiAccess, async (req, res) => {
     try {
       const apiKey = getGeminiApiKey(req);
       if (!apiKey) return res.status(503).json({ error: 'GEMINI_API_KEY לא מוגדר בשרת' });
@@ -887,7 +896,7 @@ ${descriptions.map((d: string, i: number) => `${i + 1}. ${d}`).join('\n')}
   });
 
   // Gemini API OCR / Multimodal Vision Endpoint for receipts & bank statements
-  app.post('/api/ocr', async (req, res) => {
+  app.post('/api/ocr', requireAiAccess, async (req, res) => {
     try {
       const apiKey = getGeminiApiKey(req);
       if (!apiKey) {
@@ -971,7 +980,7 @@ ${descriptions.map((d: string, i: number) => `${i + 1}. ${d}`).join('\n')}
   });
 
   // Gemini AI Financial Advisor Endpoint
-  app.post('/api/ai-advisor', async (req, res) => {
+  app.post('/api/ai-advisor', requireAiAccess, async (req, res) => {
     try {
       const apiKey = getGeminiApiKey(req);
       if (!apiKey) {
