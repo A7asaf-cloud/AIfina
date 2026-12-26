@@ -23,6 +23,9 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 
 // server.ts
 var import_express4 = __toESM(require("express"), 1);
+var import_cors = __toESM(require("cors"), 1);
+var import_helmet = __toESM(require("helmet"), 1);
+var import_express_rate_limit = __toESM(require("express-rate-limit"), 1);
 
 // server/authUtils.ts
 var import_jsonwebtoken = __toESM(require("jsonwebtoken"), 1);
@@ -194,6 +197,10 @@ async function withTransaction(work) {
   } finally {
     client.release();
   }
+}
+async function closeDatabase() {
+  await pool?.end();
+  pool = void 0;
 }
 
 // server/authFileStore.ts
@@ -1237,15 +1244,31 @@ async function createFeezbackConsentLink(userId, appOrigin) {
 // server.ts
 import_dotenv.default.config();
 var googleSessionStore = null;
+function validateProductionEnvironment() {
+  if (process.env.NODE_ENV !== "production") return;
+  const required2 = ["DATABASE_URL", "JWT_SECRET", "SESSION_SECRET", "APP_ORIGINS"];
+  const missing = required2.filter((name) => !process.env[name] || process.env[name]?.startsWith("replace-with-"));
+  if (missing.length) throw new Error(`Missing required production environment variables: ${missing.join(", ")}`);
+  if (process.env.COOKIE_SECURE !== "true") throw new Error("COOKIE_SECURE must be true in production");
+}
 var DATA_DIR = import_path.default.join(process.cwd(), "data");
 if (!import_fs.default.existsSync(DATA_DIR)) {
   import_fs.default.mkdirSync(DATA_DIR, { recursive: true });
 }
 var USERS_FILE = import_path.default.join(DATA_DIR, "users.json");
 async function startServer() {
+  validateProductionEnvironment();
   await initializeDatabase();
   const app = (0, import_express4.default)();
-  const PORT = 3e3;
+  const PORT = Number(process.env.PORT || 3e3);
+  const allowedOrigins = (process.env.APP_ORIGINS || "http://localhost:3000").split(",").map((value) => value.trim()).filter(Boolean);
+  app.set("trust proxy", 1);
+  app.use((0, import_helmet.default)({ contentSecurityPolicy: process.env.NODE_ENV === "production" ? void 0 : false }));
+  app.use((0, import_cors.default)({ origin(origin, callback) {
+    if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
+    return callback(new Error("Origin not allowed"));
+  }, credentials: true }));
+  app.use((0, import_express_rate_limit.default)({ windowMs: 15 * 6e4, limit: 300, standardHeaders: "draft-7", legacyHeaders: false }));
   app.use(import_express4.default.json({ limit: "20mb" }));
   app.use((0, import_cookie_parser.default)());
   if (isGoogleAuthConfigured()) {
@@ -2024,9 +2047,17 @@ ${descriptions.map((d, i) => `${i + 1}. ${d}`).join("\n")}
     });
   }
   const host = process.env.HOST || (process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1");
-  app.listen(PORT, host, () => {
+  const server = app.listen(PORT, host, () => {
     console.log(`Server running on http://${host}:${PORT}`);
   });
+  const shutdown = async () => {
+    server.close(async () => {
+      await closeDatabase();
+      process.exit(0);
+    });
+  };
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
 }
 startServer();
 //# sourceMappingURL=server.cjs.map
