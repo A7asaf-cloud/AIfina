@@ -27,12 +27,19 @@ var import_express4 = __toESM(require("express"), 1);
 // server/authUtils.ts
 var import_jsonwebtoken = __toESM(require("jsonwebtoken"), 1);
 var import_crypto = __toESM(require("crypto"), 1);
-var JWT_SECRET = () => {
-  const s = process.env.JWT_SECRET;
-  if (!s || s === "aifina-default-secret-key-change-in-production") console.warn("[AUTH] WARNING: JWT_SECRET not set \u2014 using insecure default. Set JWT_SECRET in .env");
-  return s || "aifina-default-secret-key-change-in-production";
+var KNOWN_DEFAULTS = ["aifina-default-secret-key-change-in-production", "aifina-refresh-secret-key-change-in-production"];
+var configured = (value) => value && !KNOWN_DEFAULTS.includes(value) ? value : void 0;
+var PROCESS_SECRET = import_crypto.default.randomBytes(32).toString("hex");
+var warned = false;
+var fallbackSecret = () => {
+  if (!warned) {
+    warned = true;
+    console.warn("[AUTH] JWT_SECRET is not set. Using a temporary secret; users are signed out on every restart.");
+  }
+  return PROCESS_SECRET;
 };
-var REFRESH_SECRET = () => process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET || "aifina-refresh-secret-key-change-in-production";
+var JWT_SECRET = () => configured(process.env.JWT_SECRET) || fallbackSecret();
+var REFRESH_SECRET = () => configured(process.env.JWT_REFRESH_SECRET) || configured(process.env.JWT_SECRET) || fallbackSecret();
 var ACCESS_EXPIRE_SEC = () => parseInt(process.env.ACCESS_TOKEN_EXPIRE_MINUTES || "15") * 60;
 var REFRESH_EXPIRE_DAYS = () => parseInt(process.env.REFRESH_TOKEN_EXPIRE_DAYS || "30");
 var GOOGLE_REDIRECT_URI = () => process.env.GOOGLE_REDIRECT_URI || (process.env.NODE_ENV === "production" ? "https://aifina.ai.studio/auth/google/callback" : "http://localhost:3000/auth/google/callback");
@@ -203,11 +210,12 @@ async function saveAuthUser(value) {
   await getDatabase().query(`INSERT INTO users (id,email,name,avatar_url,google_id,is_verified,token_version,created_at,updated_at) VALUES ($1,$2,$3,$4,NULLIF($5,''),$6,$7,$8,$9)
     ON CONFLICT (id) DO UPDATE SET email=EXCLUDED.email,name=EXCLUDED.name,avatar_url=EXCLUDED.avatar_url,google_id=EXCLUDED.google_id,is_verified=EXCLUDED.is_verified,token_version=EXCLUDED.token_version,updated_at=EXCLUDED.updated_at`, [value.id, value.email.toLowerCase(), value.name, value.avatarUrl, value.googleId, value.isVerified, value.tokenVersion, value.createdAt, value.updatedAt]);
 }
+var DEMO_EMAIL = "demo@finance.il";
 async function getOrCreateDemoUser() {
-  const existing = await findAuthUserByEmail("demo@finance.il");
+  const existing = await findAuthUserByEmail(DEMO_EMAIL);
   if (existing) return existing;
   const now = (/* @__PURE__ */ new Date()).toISOString();
-  const value = { id: "00000000-0000-4000-8000-000000000001", email: "demo@finance.il", name: "\u05D9\u05E9\u05E8\u05D0\u05DC \u05D9\u05E9\u05E8\u05D0\u05DC\u05D9", avatarUrl: "", googleId: "", isVerified: true, tokenVersion: 0, createdAt: now, updatedAt: now };
+  const value = { id: "00000000-0000-4000-8000-000000000001", email: DEMO_EMAIL, name: "\u05D9\u05E9\u05E8\u05D0\u05DC \u05D9\u05E9\u05E8\u05D0\u05DC\u05D9", avatarUrl: "", googleId: "", isVerified: true, tokenVersion: 0, createdAt: now, updatedAt: now };
   await saveAuthUser(value);
   return value;
 }
@@ -1262,7 +1270,7 @@ async function startServer() {
     const secret = process.env.JWT_SECRET;
     if (!secret) return next();
     if (!req.path.startsWith("/api/")) return next();
-    const pub = ["/api/health", "/api/forex", "/api/market-summary", "/api/stock-quote", "/api/categorize", "/api/funds"];
+    const pub = ["/api/health", "/api/forex", "/api/market-summary", "/api/stock-quote", "/api/funds"];
     if (pub.some((p) => req.path.startsWith(p))) return next();
     const auth = req.headers.authorization || "";
     if (!auth.startsWith("Bearer ")) return res.status(401).json({ detail: "\u05DC\u05D0 \u05DE\u05D0\u05D5\u05DE\u05EA" });
@@ -1280,6 +1288,13 @@ async function startServer() {
     if (req.userId) return next();
     return res.status(401).json({ detail: "\u05DC\u05D0 \u05DE\u05D0\u05D5\u05DE\u05EA" });
   };
+  const requireAiAccess = (req, res, next) => {
+    if (req.userEmail === DEMO_EMAIL) {
+      const message = "\u05EA\u05DB\u05D5\u05E0\u05D5\u05EA \u05D4\u05BEAI \u05D0\u05D9\u05E0\u05DF \u05D6\u05DE\u05D9\u05E0\u05D5\u05EA \u05D1\u05D7\u05E9\u05D1\u05D5\u05DF \u05D4\u05D4\u05D3\u05D2\u05DE\u05D4. \u05D4\u05EA\u05D7\u05D1\u05E8\u05D5 \u05E2\u05DD \u05D7\u05E9\u05D1\u05D5\u05DF \u05D0\u05D9\u05E9\u05D9.";
+      return res.status(403).json({ detail: message, error: message });
+    }
+    return requireAppAuth(req, res, next);
+  };
   app.post("/api/open-banking/consent-link", requireAppAuth, async (req, res) => {
     if (!feezbackIsConfigured()) return res.status(503).json({ error: "Open Banking is awaiting provider onboarding." });
     try {
@@ -1295,7 +1310,7 @@ async function startServer() {
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok", timestamp: (/* @__PURE__ */ new Date()).toISOString() });
   });
-  app.post("/api/parse-statement", async (req, res) => {
+  app.post("/api/parse-statement", requireAiAccess, async (req, res) => {
     try {
       const apiKey = getGeminiApiKey(req);
       if (!apiKey) return res.status(400).json({ error: "\u05DE\u05E4\u05EA\u05D7 Gemini \u05D7\u05E1\u05E8" });
@@ -1366,7 +1381,7 @@ ${content.slice(0, 9e3)}
       return res.status(500).json({ error: e.message });
     }
   });
-  app.post("/api/categorize", async (req, res) => {
+  app.post("/api/categorize", requireAiAccess, async (req, res) => {
     try {
       const apiKey = getGeminiApiKey(req);
       if (!apiKey) return res.status(400).json({ error: "\u05DE\u05E4\u05EA\u05D7 Gemini \u05D7\u05E1\u05E8" });
@@ -1474,7 +1489,7 @@ ${descriptions.map((d, i) => `${i + 1}. ${d}`).join("\n")}
     }
     throw lastError || new Error("\u05DB\u05DC \u05D3\u05D2\u05DE\u05D9 Gemini \u05E0\u05DB\u05E9\u05DC\u05D5 \u05D1\u05DE\u05E2\u05E0\u05D4");
   }
-  app.post("/api/test-ai", requireAppAuth, async (req, res) => {
+  app.post("/api/test-ai", requireAiAccess, async (req, res) => {
     try {
       const apiKey = getGeminiApiKey(req);
       if (!apiKey) {
@@ -1506,7 +1521,7 @@ ${descriptions.map((d, i) => `${i + 1}. ${d}`).join("\n")}
       });
     }
   });
-  app.post("/api/gemini/proxy", requireAppAuth, async (req, res) => {
+  app.post("/api/gemini/proxy", requireAiAccess, async (req, res) => {
     try {
       const apiKey = getGeminiApiKey(req);
       if (!apiKey) return res.status(503).json({ error: "GEMINI_API_KEY \u05DC\u05D0 \u05DE\u05D5\u05D2\u05D3\u05E8 \u05D1\u05E9\u05E8\u05EA" });
@@ -1844,7 +1859,7 @@ ${descriptions.map((d, i) => `${i + 1}. ${d}`).join("\n")}
       });
     }
   });
-  app.post("/api/ocr", async (req, res) => {
+  app.post("/api/ocr", requireAiAccess, async (req, res) => {
     try {
       const apiKey = getGeminiApiKey(req);
       if (!apiKey) {
@@ -1918,7 +1933,7 @@ ${descriptions.map((d, i) => `${i + 1}. ${d}`).join("\n")}
       return res.status(500).json({ error: error.message || "Error processing OCR" });
     }
   });
-  app.post("/api/ai-advisor", async (req, res) => {
+  app.post("/api/ai-advisor", requireAiAccess, async (req, res) => {
     try {
       const apiKey = getGeminiApiKey(req);
       if (!apiKey) {
